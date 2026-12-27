@@ -21,6 +21,7 @@ const ClientList: React.FC<{ syncTrigger?: number, user?: any, initialClientId?:
   const [productInvoices, setProductInvoices] = useState<ProductInvoice[]>([]);
   const [config, setConfig] = useState<Configuration>(INITIAL_CONFIG);
   const [search, setSearch] = useState('');
+  const [sortBy, setSortBy] = useState<'owner' | 'pet'>('owner');
   const [selectedClient, setSelectedClient] = useState<Client | null>(null);
   const [isEditing, setIsEditing] = useState(false);
   const [history, setHistory] = useState<(Appointment & { invoice?: Invoice })[]>([]);
@@ -97,10 +98,20 @@ const ClientList: React.FC<{ syncTrigger?: number, user?: any, initialClientId?:
     setHistory(combined);
   };
 
-  const filteredClients = clients.filter(c => 
-    c.name.toLowerCase().includes(search.toLowerCase()) || 
-    c.ownerName.toLowerCase().includes(search.toLowerCase())
-  );
+  const filteredClients = clients
+    .filter(c => {
+      const q = search.toLowerCase();
+      return (c.name || '').toLowerCase().includes(q) || (c.ownerName || '').toLowerCase().includes(q);
+    })
+    .sort((a, b) => {
+      const primaryA = (sortBy === 'owner' ? a.ownerName : a.name) || '';
+      const primaryB = (sortBy === 'owner' ? b.ownerName : b.name) || '';
+      const cmp = primaryA.localeCompare(primaryB, 'fr', { sensitivity: 'base' });
+      if (cmp !== 0) return cmp;
+      const secondaryA = (sortBy === 'owner' ? a.name : a.ownerName) || '';
+      const secondaryB = (sortBy === 'owner' ? b.name : b.ownerName) || '';
+      return secondaryA.localeCompare(secondaryB, 'fr', { sensitivity: 'base' });
+    });
 
   const handleFormPhotoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -244,26 +255,53 @@ const ClientList: React.FC<{ syncTrigger?: number, user?: any, initialClientId?:
           </div>
           <button onClick={() => { setSelectedClient(null); setIsEditing(true); setFormSpecies('Chien'); setHistory([]); setFormPhotoProfile(undefined); }} title="Nouveau client" className="p-2 bg-gradient-to-br from-blue-600 to-sky-500 text-white rounded-xl shadow-sm hover:from-blue-700 hover:to-sky-600 active:scale-95 transition-all shrink-0"><Plus size={18} /></button>
         </div>
+        <div className="flex bg-blue-50/70 p-1 rounded-xl border border-blue-100/70 gap-1">
+          <button
+            type="button"
+            onClick={() => setSortBy('owner')}
+            className={`flex-1 py-1.5 px-2 rounded-lg text-[11px] font-bold transition-all whitespace-nowrap ${
+              sortBy === 'owner'
+                ? 'bg-blue-600 text-white shadow-xs'
+                : 'text-slate-600 hover:text-blue-700'
+            }`}
+          >
+            Client (A-Z)
+          </button>
+          <button
+            type="button"
+            onClick={() => setSortBy('pet')}
+            className={`flex-1 py-1.5 px-2 rounded-lg text-[11px] font-bold transition-all whitespace-nowrap ${
+              sortBy === 'pet'
+                ? 'bg-blue-600 text-white shadow-xs'
+                : 'text-slate-600 hover:text-blue-700'
+            }`}
+          >
+            Animal (A-Z)
+          </button>
+        </div>
         <div className="flex-1 overflow-y-auto space-y-1.5 pr-1 custom-scrollbar">
           {filteredClients.map(client => {
             const isSelected = selectedClient?.id === client.id;
             const hasAlert = (client.particularities?.length || 0) > 0;
+            const primaryLabel = sortBy === 'owner' ? client.ownerName : client.name;
+            const secondaryLabel = sortBy === 'owner' ? client.name : client.ownerName;
+            const initialsSource = sortBy === 'owner' ? client.ownerName : client.name;
             return (
               <button key={client.id} onClick={() => { setSelectedClient(client); setIsEditing(false); setFormSpecies(client.species); setFormPhotoProfile(client.photoProfile); loadHistory(client.id); }} className={`w-full text-left px-2.5 py-2 rounded-xl transition-all border flex items-center gap-2.5 ${isSelected ? 'bg-gradient-to-r from-blue-50 to-sky-50/70 border-blue-300 shadow-xs' : 'bg-white border-slate-100 hover:bg-slate-50/80 hover:border-blue-100 text-slate-600'}`}>
                 <div className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 text-white font-bold text-xs shadow-xs bg-gradient-to-br ${getAvatarPalette(client.species)} overflow-hidden`}>
                   {client.photoProfile ? (
                     <PhotoThumbnail imageRef={client.photoProfile} alt={client.name} />
                   ) : (
-                    <span>{(client.name || '?').slice(0, 2).toUpperCase()}</span>
+                    <span>{(initialsSource || '?').slice(0, 2).toUpperCase()}</span>
                   )}
                 </div>
                 <div className="min-w-0 flex-1">
                   <div className="flex items-center justify-between gap-1">
-                    <h4 className={`font-serif text-sm leading-tight truncate ${isSelected ? 'text-blue-950 font-semibold' : 'text-slate-800'}`}>{client.name}</h4>
+                    <h4 className={`font-serif text-sm leading-tight truncate ${isSelected ? 'text-blue-950 font-semibold' : 'text-slate-800'}`}>{primaryLabel || 'Sans nom'}</h4>
                     {hasAlert && <span className="w-2 h-2 rounded-full bg-amber-400 shrink-0" title="Vigilance santé/comportement" />}
                   </div>
                   <p className="text-[11px] font-medium truncate text-slate-500 flex items-center gap-1 mt-0.5">
-                    <span className={isSelected ? 'text-blue-700 font-semibold' : ''}>{client.ownerName}</span>
+                    <span className={isSelected ? 'text-blue-700 font-semibold' : ''}>{secondaryLabel || 'Sans nom'}</span>
                     <span className="text-slate-300">·</span>
                     <span>{client.species}</span>
                   </p>

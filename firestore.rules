@@ -15,6 +15,152 @@ service cloud.firestore {
       return isSignedIn() && request.auth.uid == userId;
     }
 
+    function isVerifiedAdmin() {
+      return isSignedIn()
+        && request.auth.token.email_verified == true
+        && request.auth.token.email == 'kdeleflie@gmail.com';
+    }
+
+    function isValidId(id) {
+      return id is string
+        && id.size() >= 1
+        && id.size() <= 128
+        && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isNullableShortString(val, maxLen) {
+      return val == null || (val is string && val.size() <= maxLen);
+    }
+
+    function isValidBackupStatus(data) {
+      return data.keys().hasAll([
+          'last_daily_key', 'last_daily_at', 'last_daily_id',
+          'last_weekly_key', 'last_weekly_at', 'last_weekly_id',
+          'last_monthly_key', 'last_monthly_at', 'last_monthly_id',
+          'last_manual_at', 'last_local_export_at', 'last_backup_id',
+          'last_checksum', 'last_size_bytes', 'last_status', 'last_error',
+          'updated_at'
+        ])
+        && data.keys().hasOnly([
+          'last_daily_key', 'last_daily_at', 'last_daily_id',
+          'last_weekly_key', 'last_weekly_at', 'last_weekly_id',
+          'last_monthly_key', 'last_monthly_at', 'last_monthly_id',
+          'last_manual_at', 'last_local_export_at', 'last_backup_id',
+          'last_checksum', 'last_size_bytes', 'last_status', 'last_error',
+          'updated_at'
+        ])
+        && isNullableShortString(data.last_daily_key, 20)
+        && isNullableShortString(data.last_daily_at, 40)
+        && isNullableShortString(data.last_daily_id, 128)
+        && isNullableShortString(data.last_weekly_key, 20)
+        && isNullableShortString(data.last_weekly_at, 40)
+        && isNullableShortString(data.last_weekly_id, 128)
+        && isNullableShortString(data.last_monthly_key, 20)
+        && isNullableShortString(data.last_monthly_at, 40)
+        && isNullableShortString(data.last_monthly_id, 128)
+        && isNullableShortString(data.last_manual_at, 40)
+        && isNullableShortString(data.last_local_export_at, 40)
+        && isNullableShortString(data.last_backup_id, 128)
+        && (data.last_checksum == null || (data.last_checksum is string && data.last_checksum.size() == 64))
+        && data.last_size_bytes is number && data.last_size_bytes >= 0 && data.last_size_bytes <= 100000000
+        && data.last_status in ['ok', 'error']
+        && isNullableShortString(data.last_error, 500)
+        && data.updated_at is string && data.updated_at.size() >= 1 && data.updated_at.size() <= 40;
+    }
+
+    function isValidBackupCounts(counts) {
+      return counts is map
+        && counts.keys().hasAll(['clients', 'appointments', 'invoices', 'productInvoices', 'internalRecords', 'auditLog'])
+        && counts.keys().hasOnly(['clients', 'appointments', 'invoices', 'productInvoices', 'internalRecords', 'auditLog'])
+        && counts.clients is int && counts.clients >= 0
+        && counts.appointments is int && counts.appointments >= 0
+        && counts.invoices is int && counts.invoices >= 0
+        && counts.productInvoices is int && counts.productInvoices >= 0
+        && counts.internalRecords is int && counts.internalRecords >= 0
+        && counts.auditLog is int && counts.auditLog >= 0;
+    }
+
+    function isValidBackupMeta(data, backupId) {
+      return data.keys().hasAll([
+          'id', 'uid', 'created_at', 'trigger', 'tiers',
+          'daily_key', 'weekly_key', 'monthly_key',
+          'checksum', 'size_bytes', 'chunk_count', 'schema_version',
+          'includes_media', 'includes_scans', 'counts'
+        ])
+        && data.keys().hasOnly([
+          'id', 'uid', 'created_at', 'trigger', 'tiers',
+          'daily_key', 'weekly_key', 'monthly_key',
+          'checksum', 'size_bytes', 'chunk_count', 'schema_version',
+          'includes_media', 'includes_scans', 'counts'
+        ])
+        && data.id == backupId && isValidId(data.id)
+        && data.uid == request.auth.uid
+        && data.created_at is string && data.created_at.size() >= 1 && data.created_at.size() <= 40
+        && data.trigger in ['auto', 'manual', 'pre_restore']
+        && data.tiers is list && data.tiers.size() >= 1 && data.tiers.size() <= 5
+        && data.tiers[0] is string
+        && data.tiers.hasOnly(['daily', 'weekly', 'monthly', 'manual', 'pre_restore'])
+        && isNullableShortString(data.daily_key, 20)
+        && isNullableShortString(data.weekly_key, 20)
+        && isNullableShortString(data.monthly_key, 20)
+        && data.checksum is string && data.checksum.size() == 64
+        && data.size_bytes is number && data.size_bytes >= 0 && data.size_bytes <= 100000000
+        && data.chunk_count is int && data.chunk_count >= 1 && data.chunk_count <= 200
+        && data.schema_version == 2
+        && data.includes_media is bool
+        && data.includes_scans is bool
+        && isValidBackupCounts(data.counts);
+    }
+
+    function isValidBackupChunk(data) {
+      return data.keys().hasAll(['index', 'data'])
+        && data.keys().hasOnly(['index', 'data'])
+        && data.index is int && data.index >= 0 && data.index < 200
+        && data.data is string && data.data.size() <= 750000;
+    }
+
+    // --- Backup System (Quota-efficient, Verified Admin Only) ---
+    match /backup_meta/{metaId} {
+      allow list: if false;
+      allow get: if isVerifiedAdmin() && metaId == 'status';
+      allow create, update: if isVerifiedAdmin()
+        && metaId == 'status'
+        && isValidBackupStatus(request.resource.data);
+      allow delete: if false;
+    }
+
+    match /backups/{backupId} {
+      allow list: if isVerifiedAdmin();
+      allow get: if isVerifiedAdmin() && isValidId(backupId);
+      allow create: if isVerifiedAdmin()
+        && isValidId(backupId)
+        && isValidBackupMeta(request.resource.data, backupId);
+      allow update: if isVerifiedAdmin()
+        && isValidId(backupId)
+        && resource.data.uid == request.auth.uid
+        && isValidBackupMeta(request.resource.data, backupId)
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['tiers', 'daily_key', 'weekly_key', 'monthly_key']);
+      allow delete: if isVerifiedAdmin() && isValidId(backupId);
+
+      match /chunks/{chunkId} {
+        allow list: if false;
+        allow get: if isVerifiedAdmin()
+          && isValidId(backupId)
+          && isValidId(chunkId)
+          && exists(/databases/$(database)/documents/backups/$(backupId));
+        allow create: if isVerifiedAdmin()
+          && isValidId(backupId)
+          && isValidId(chunkId)
+          && exists(/databases/$(database)/documents/backups/$(backupId))
+          && isValidBackupChunk(request.resource.data);
+        allow update: if false;
+        allow delete: if isVerifiedAdmin()
+          && isValidId(backupId)
+          && isValidId(chunkId)
+          && exists(/databases/$(database)/documents/backups/$(backupId));
+      }
+    }
+
     match /users/{userId} {
       allow read, write: if isOwner(userId);
 
@@ -35,6 +181,34 @@ service cloud.firestore {
       }
       match /internalRecords/{recordId} {
         allow read, write: if isOwner(userId);
+      }
+
+      match /sharedGoals/{goalId} {
+        allow read: if isOwner(userId) && goalId in ['revenue', 'hiddenRevenue'];
+        allow create: if isOwner(userId)
+          && goalId in ['revenue', 'hiddenRevenue']
+          && request.resource.data.uid == request.auth.uid
+          && request.resource.data.keys().hasOnly(
+            goalId == 'revenue'
+              ? ['uid', 'annualTargets', 'sites', 'updatedAt']
+              : ['uid', 'sites', 'updatedAt']
+          )
+          && (!('sites' in request.resource.data) || request.resource.data.sites is map)
+          && (!('annualTargets' in request.resource.data) || request.resource.data.annualTargets is map)
+          && (!('updatedAt' in request.resource.data) || request.resource.data.updatedAt is string);
+        allow update: if isOwner(userId)
+          && goalId in ['revenue', 'hiddenRevenue']
+          && request.resource.data.uid == request.auth.uid
+          && resource.data.uid == request.auth.uid
+          && request.resource.data.keys().hasOnly(
+            goalId == 'revenue'
+              ? ['uid', 'annualTargets', 'sites', 'updatedAt']
+              : ['uid', 'sites', 'updatedAt']
+          )
+          && (!('sites' in request.resource.data) || request.resource.data.sites is map)
+          && (!('annualTargets' in request.resource.data) || request.resource.data.annualTargets is map)
+          && (!('updatedAt' in request.resource.data) || request.resource.data.updatedAt is string);
+        allow delete: if isOwner(userId) && goalId in ['revenue', 'hiddenRevenue'];
       }
     }
   }

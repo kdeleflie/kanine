@@ -1,5 +1,5 @@
 
-import { Client, Appointment, Invoice, Configuration, InternalRecord } from '../types';
+import { Client, Appointment, Invoice, Configuration, InternalRecord, AnnualObjectiveConfig, SharedRevenueGoalDoc, SharedHiddenRevenueDoc } from '../types';
 import { INITIAL_CONFIG } from '../constants';
 import { set, del, get } from 'idb-keyval';
 import { 
@@ -26,8 +26,33 @@ const KEYS = {
   PRODUCT_INVOICES: 'groom_product_invoices',
   CONFIG: 'groom_config',
   AUDIT: 'groom_audit_log',
-  INTERNAL_RECORDS: 'groom_internal_records'
+  INTERNAL_RECORDS: 'groom_internal_records',
+  SHARED_GOAL: 'groom_shared_goal',
+  SHARED_HIDDEN_GOAL: 'groom_shared_hidden_goal'
 };
+
+export const computeMonthlyTotalsByYear = (records: { date?: string; amount?: number }[]): Record<string, number[]> => {
+  const byYear: Record<string, number[]> = {};
+  records.forEach(rec => {
+    const dateStr = rec?.date || '';
+    if (dateStr.length < 7) return;
+    const yearStr = dateStr.substring(0, 4);
+    const monthNum = parseInt(dateStr.substring(5, 7), 10);
+    if (!/^\d{4}$/.test(yearStr) || isNaN(monthNum) || monthNum < 1 || monthNum > 12) return;
+    if (!byYear[yearStr]) {
+      byYear[yearStr] = Array(12).fill(0);
+    }
+    byYear[yearStr][monthNum - 1] += Number(rec.amount) || 0;
+  });
+
+  Object.keys(byYear).forEach(year => {
+    byYear[year] = byYear[year].map(v => Math.round(v * 100) / 100);
+  });
+  return byYear;
+};
+
+let lastPushedOfficialHash = '';
+let lastPushedHiddenHash = '';
 
 export interface ImportResult {
   success: boolean;
@@ -169,6 +194,7 @@ export const db = {
       } catch (e) {
         handleFirestoreError(e, OperationType.WRITE, path);
       }
+      void db.syncKanineRevenueTotals();
     }
   },
 
@@ -185,6 +211,7 @@ export const db = {
       } catch (e) {
         handleFirestoreError(e, OperationType.DELETE, path);
       }
+      void db.syncKanineRevenueTotals();
     }
   },
 
@@ -448,6 +475,7 @@ export const db = {
         } catch (e) { 
           handleFirestoreError(e, OperationType.WRITE, path);
         }
+        void db.syncKanineRevenueTotals();
       }
       return true;
     } catch (e) {
@@ -471,6 +499,7 @@ export const db = {
       } catch (e) { 
         handleFirestoreError(e, OperationType.DELETE, path);
       }
+      void db.syncKanineRevenueTotals();
     }
 
     // Restore appointment status to pending
@@ -520,6 +549,7 @@ export const db = {
         } catch (e) {
           handleFirestoreError(e, OperationType.WRITE, path);
         }
+        void db.syncKanineRevenueTotals();
       }
     }
   },
@@ -566,6 +596,7 @@ export const db = {
         } catch (e) {
           handleFirestoreError(e, OperationType.WRITE, path);
         }
+        void db.syncKanineRevenueTotals();
       }
       return true;
     } catch (e) {
@@ -589,6 +620,7 @@ export const db = {
       } catch (e) {
         handleFirestoreError(e, OperationType.DELETE, path);
       }
+      void db.syncKanineRevenueTotals();
     }
 
     db.logAction("Suppression Facture Boutique", `ID: ${id} (${invoiceToDelete.number})`, {
@@ -723,12 +755,221 @@ export const db = {
       const iRecords = iRecordsSnap.docs.map(d => d.data() as InternalRecord);
       localStorage.setItem(KEYS.INTERNAL_RECORDS, JSON.stringify(iRecords));
 
+      try {
+        const sharedGoalSnap = await getDoc(doc(fdb, `users/${uid}/sharedGoals`, 'revenue'));
+        if (sharedGoalSnap.exists()) {
+          localStorage.setItem(KEYS.SHARED_GOAL, JSON.stringify(sharedGoalSnap.data()));
+        }
+        const sharedHiddenSnap = await getDoc(doc(fdb, `users/${uid}/sharedGoals`, 'hiddenRevenue'));
+        if (sharedHiddenSnap.exists()) {
+          localStorage.setItem(KEYS.SHARED_HIDDEN_GOAL, JSON.stringify(sharedHiddenSnap.data()));
+        }
+      } catch (goalErr) {
+        console.warn("Shared goals fetch skipped:", goalErr);
+      }
+
+      // Ensure Ka'nine's monthly aggregates are synchronized if out of date
+      void db.syncKanineRevenueTotals();
+
       if (progressCallback) progressCallback("Synchronisation Cloud terminée !");
       return true;
     } catch (e: any) {
       console.error("syncFromCloud FATAL ERROR:", e);
       if (progressCallback) progressCallback(`Erreur sync: ${e.message}`);
       return false;
+    }
+  },
+
+  getSharedGoal: (): SharedRevenueGoalDoc | null => {
+    try {
+      const data = localStorage.getItem(KEYS.SHARED_GOAL);
+      return data ? (JSON.parse(data) as SharedRevenueGoalDoc) : null;
+    } catch {
+      return null;
+    }
+  },
+
+  getSharedHiddenGoal: (): SharedHiddenRevenueDoc | null => {
+    try {
+      const data = localStorage.getItem(KEYS.SHARED_HIDDEN_GOAL);
+      return data ? (JSON.parse(data) as SharedHiddenRevenueDoc) : null;
+    } catch {
+      return null;
+    }
+  },
+
+  subscribeSharedGoals: (
+    onOfficial: (docData: SharedRevenueGoalDoc | null) => void,
+    onHidden?: (docData: SharedHiddenRevenueDoc | null) => void
+  ) => {
+    const uid = db.getUid();
+    if (!uid) return () => {};
+
+    const unsubs: (() => void)[] = [];
+
+    unsubs.push(
+      onSnapshot(
+        doc(fdb, `users/${uid}/sharedGoals`, 'revenue'),
+        (snap) => {
+          const data = snap.exists() ? (snap.data() as SharedRevenueGoalDoc) : null;
+          if (data) {
+            localStorage.setItem(KEYS.SHARED_GOAL, JSON.stringify(data));
+          } else {
+            localStorage.removeItem(KEYS.SHARED_GOAL);
+          }
+          onOfficial(data);
+        },
+        (error) => {
+          console.error("Shared goal snapshot error:", error);
+        }
+      )
+    );
+
+    if (onHidden) {
+      unsubs.push(
+        onSnapshot(
+          doc(fdb, `users/${uid}/sharedGoals`, 'hiddenRevenue'),
+          (snap) => {
+            const data = snap.exists() ? (snap.data() as SharedHiddenRevenueDoc) : null;
+            if (data) {
+              localStorage.setItem(KEYS.SHARED_HIDDEN_GOAL, JSON.stringify(data));
+            } else {
+              localStorage.removeItem(KEYS.SHARED_HIDDEN_GOAL);
+            }
+            onHidden(data);
+          },
+          (error) => {
+            console.error("Shared hidden goal snapshot error:", error);
+          }
+        )
+      );
+    }
+
+    return () => {
+      unsubs.forEach(u => u());
+    };
+  },
+
+  saveSharedGoalConfig: async (year: number, config: AnnualObjectiveConfig): Promise<boolean> => {
+    const uid = db.getUid();
+    const yearKey = String(year);
+    const nowIso = new Date().toISOString();
+    const normalizedConfig: AnnualObjectiveConfig = {
+      amount: Math.max(0, Math.round((Number(config.amount) || 0) * 100) / 100),
+      monthlyPct: config.monthlyPct.map(v => Math.round((Number(v) || 0) * 100) / 100),
+      warningPct: Math.min(100, Math.max(10, Math.round(Number(config.warningPct) || 85))),
+      updatedAt: nowIso
+    };
+
+    // Update local cache immediately
+    const existing = db.getSharedGoal();
+    const mergedLocal: SharedRevenueGoalDoc = {
+      ...(existing || { uid: uid || '' }),
+      uid: uid || existing?.uid || '',
+      annualTargets: {
+        ...(existing?.annualTargets || {}),
+        [yearKey]: normalizedConfig
+      },
+      updatedAt: nowIso
+    };
+    localStorage.setItem(KEYS.SHARED_GOAL, JSON.stringify(mergedLocal));
+
+    if (!uid) return true;
+
+    const path = `users/${uid}/sharedGoals/revenue`;
+    try {
+      await setDoc(
+        doc(fdb, `users/${uid}/sharedGoals`, 'revenue'),
+        sanitizeForFirestore({
+          uid,
+          annualTargets: {
+            [yearKey]: normalizedConfig
+          },
+          updatedAt: nowIso
+        }),
+        { merge: true }
+      );
+      return true;
+    } catch (e) {
+      handleFirestoreError(e, OperationType.WRITE, path);
+      return false;
+    }
+  },
+
+  syncKanineRevenueTotals: async (force = false): Promise<void> => {
+    const uid = db.getUid();
+    if (!uid) return;
+
+    const nowIso = new Date().toISOString();
+
+    // 1. Official totals (Services + Boutique)
+    const officialTotals = computeMonthlyTotalsByYear([
+      ...db.getInvoices(),
+      ...db.getProductInvoices()
+    ]);
+    const officialHash = JSON.stringify(officialTotals);
+    const cachedOfficialKanine = db.getSharedGoal()?.sites?.kanine;
+    const cachedOfficialHash = cachedOfficialKanine ? JSON.stringify(cachedOfficialKanine) : '';
+
+    if (force || (officialHash !== lastPushedOfficialHash && officialHash !== cachedOfficialHash)) {
+      const path = `users/${uid}/sharedGoals/revenue`;
+      try {
+        await setDoc(
+          doc(fdb, `users/${uid}/sharedGoals`, 'revenue'),
+          sanitizeForFirestore({
+            uid,
+            sites: { kanine: officialTotals },
+            updatedAt: nowIso
+          }),
+          { merge: true }
+        );
+        lastPushedOfficialHash = officialHash;
+        const existing = db.getSharedGoal();
+        localStorage.setItem(
+          KEYS.SHARED_GOAL,
+          JSON.stringify({
+            ...(existing || { uid }),
+            uid,
+            sites: { ...(existing?.sites || {}), kanine: officialTotals },
+            updatedAt: nowIso
+          })
+        );
+      } catch (e) {
+        console.error("Failed to sync Ka'nine official revenue totals:", e);
+      }
+    }
+
+    // 2. Hidden totals (Internal records)
+    const hiddenTotals = computeMonthlyTotalsByYear(db.getInternalRecords());
+    const hiddenHash = JSON.stringify(hiddenTotals);
+    const cachedHiddenKanine = db.getSharedHiddenGoal()?.sites?.kanine;
+    const cachedHiddenHash = cachedHiddenKanine ? JSON.stringify(cachedHiddenKanine) : '';
+
+    if (force || (hiddenHash !== lastPushedHiddenHash && hiddenHash !== cachedHiddenHash)) {
+      try {
+        await setDoc(
+          doc(fdb, `users/${uid}/sharedGoals`, 'hiddenRevenue'),
+          sanitizeForFirestore({
+            uid,
+            sites: { kanine: hiddenTotals },
+            updatedAt: nowIso
+          }),
+          { merge: true }
+        );
+        lastPushedHiddenHash = hiddenHash;
+        const existingHidden = db.getSharedHiddenGoal();
+        localStorage.setItem(
+          KEYS.SHARED_HIDDEN_GOAL,
+          JSON.stringify({
+            ...(existingHidden || { uid }),
+            uid,
+            sites: { ...(existingHidden?.sites || {}), kanine: hiddenTotals },
+            updatedAt: nowIso
+          })
+        );
+      } catch (e) {
+        console.error("Failed to sync Ka'nine hidden revenue totals:", e);
+      }
     }
   },
 

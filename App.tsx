@@ -14,12 +14,15 @@ import {
   AlertCircle, Save, Camera, ImageIcon, X,
   Terminal, CheckCircle2, ShieldCheck, Search, Clock, FolderOpen, Settings, Edit, Scissors
 } from 'lucide-react';
-import { Invoice, ProductInvoice, AutoBackupConfig, BackupType, BackupSchedule } from './types';
+import { Invoice, ProductInvoice, AutoBackupConfig, BackupType, BackupSchedule, BackupStatusDoc } from './types';
 import { createRoot } from 'react-dom/client';
 import { ConfirmModal } from './components/ConfirmModal';
 import { AlertModal } from './components/AlertModal';
 import { auth, signInWithPopup, signOut, googleProvider, User, onAuthStateChanged, firebaseConfig } from './firebase';
 import { LogIn, LogOut, Cloud, CloudOff, RefreshCw, ExternalLink } from 'lucide-react';
+import SharedObjectiveCard from './components/SharedObjectiveCard';
+import BackupRestorePanel from './components/BackupRestorePanel';
+import { computeBackupAlert, getCachedBackupStatus, runStartupAutoBackupCheck } from './services/cloudBackup';
 
 const App: React.FC = () => {
   const [activeTab, setActiveTab] = useState('dashboard');
@@ -36,6 +39,7 @@ const App: React.FC = () => {
 
   // Hidden Menu State
   const [showHiddenMenu, setShowHiddenMenu] = useState(false);
+  const [showHiddenObjective, setShowHiddenObjective] = useState(false);
   const [hiddenRecordComment, setHiddenRecordComment] = useState('');
   const [hiddenRecordAmount, setHiddenRecordAmount] = useState('');
   const [hiddenRecordClientId, setHiddenRecordClientId] = useState('');
@@ -63,6 +67,8 @@ const App: React.FC = () => {
   const [isMigrating, setIsMigrating] = useState(false);
   const [migrationMsg, setMigrationMsg] = useState('');
   const [realtimeSyncTrigger, setRealtimeSyncTrigger] = useState(0);
+  const [backupStatus, setBackupStatus] = useState<BackupStatusDoc | null>(() => getCachedBackupStatus());
+  const startupBackupCheckedUidRef = useRef<string | null>(null);
 
   useEffect(() => {
     const handleFirestoreError = (e: any) => {
@@ -103,7 +109,21 @@ const App: React.FC = () => {
              // Force child components to re-read localStorage by changing state
              setRealtimeSyncTrigger(prev => prev + 1);
           });
+
+          // Run quota-efficient backup rotation check ONCE per authenticated session
+          if (startupBackupCheckedUidRef.current !== u.uid) {
+            startupBackupCheckedUidRef.current = u.uid;
+            runStartupAutoBackupCheck()
+              .then((res) => {
+                if (res.status) setBackupStatus(res.status);
+              })
+              .catch((err) => {
+                console.warn("Startup backup rotation check failed:", err);
+              });
+          }
         }
+      } else {
+        startupBackupCheckedUidRef.current = null;
       }
       setIsAuthLoading(false);
     });
@@ -812,11 +832,11 @@ const App: React.FC = () => {
                       isOpen: true,
                       title: "Supprimer",
                       message: "Supprimer définitivement cette facture ?",
-                      onConfirm: () => {
+                      onConfirm: async () => {
                         if (invoiceType === 'grooming') {
-                          db.deleteInvoice(inv.id);
+                          await db.deleteInvoice(inv.id);
                         } else {
-                          db.deleteProductInvoice(inv.id);
+                          await db.deleteProductInvoice(inv.id);
                         }
                         window.location.reload();
                       }
@@ -875,12 +895,21 @@ const App: React.FC = () => {
     );
   }
 
+  const backupAlertThreshold = (config.backupAlertThresholdHours || 48) as 24 | 48 | 72;
+  const backupAlertSummary = computeBackupAlert(backupStatus, backupAlertThreshold);
+
   return (
-    <Layout activeTab={activeTab} setActiveTab={(t, e) => { 
+    <Layout
+      activeTab={activeTab}
+      configAlertSeverity={backupAlertSummary.severity}
+      setActiveTab={(t, e) => { 
       setSelectedClientId(null); 
       setActiveTab(t);
       if (t === 'invoices' && (e?.altKey || e?.shiftKey || e?.ctrlKey || e?.metaKey)) {
         setShowHiddenMenu(prev => !prev);
+      }
+      if (t === 'dashboard' && (e?.altKey || e?.shiftKey || e?.ctrlKey || e?.metaKey)) {
+        setShowHiddenObjective(prev => !prev);
       }
     }}>
       <AlertModal 
@@ -889,7 +918,16 @@ const App: React.FC = () => {
         message={alertState.message} 
         onClose={() => setAlertState(prev => ({ ...prev, isOpen: false }))} 
       />
-      {activeTab === 'dashboard' && <Dashboard syncTrigger={realtimeSyncTrigger} user={user} onNavigateToClient={(id) => { setSelectedClientId(id); setActiveTab('clients'); }} onNavigateToTab={(tab) => setActiveTab(tab)} />}
+      {activeTab === 'dashboard' && (
+        <Dashboard
+          syncTrigger={realtimeSyncTrigger}
+          user={user}
+          onNavigateToClient={(id) => { setSelectedClientId(id); setActiveTab('clients'); }}
+          onNavigateToTab={(tab) => setActiveTab(tab)}
+          showHiddenObjective={showHiddenObjective}
+          onHideHiddenObjective={() => setShowHiddenObjective(false)}
+        />
+      )}
       {activeTab === 'clients' && <ClientList syncTrigger={realtimeSyncTrigger} user={user} initialClientId={selectedClientId} onPrintInvoice={handlePrint} onPrintProductInvoice={handlePrintProductInvoice} />}
       {activeTab === 'planning' && <Planning syncTrigger={realtimeSyncTrigger} user={user} onPrintInvoice={handlePrint} />}
       {activeTab === 'products' && <ProductSales syncTrigger={realtimeSyncTrigger} onPrintProductInvoice={handlePrintProductInvoice} />}
@@ -987,265 +1025,60 @@ const App: React.FC = () => {
               </div>
            </div>
 
-           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3.5 mb-6">
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3.5 mb-4">
               <EditableConfigSection title="Espèces" items={config.species || []} onUpdate={(items: string[]) => { db.updateConfigItems('species', items); setConfig(db.getConfig()); }} />
               <EditableBreedsSection breeds={config.breeds || {}} species={config.species || []} onUpdate={(breeds: Record<string, string[]>) => { const newConfig = {...config, breeds}; db.saveConfig(newConfig); setConfig(newConfig); }} />
               <EditableConfigSection title="Poils" items={config.coatTypes || []} onUpdate={(items: string[]) => { db.updateConfigItems('coatTypes', items); setConfig(db.getConfig()); }} />
               <EditableConfigSection title="Particularités" items={config.particularities || []} onUpdate={(items: string[]) => { db.updateConfigItems('particularities', items); setConfig(db.getConfig()); }} />
               <EditableConfigSection title="Services" items={config.services || []} onUpdate={(items: string[]) => { db.updateConfigItems('services', items); setConfig(db.getConfig()); }} />
               <EditableProductsSection products={config.products || []} onUpdate={(items: any[]) => { db.updateConfigItems('products', items); setConfig(db.getConfig()); }} />
-           </div>
-        </div>
+            </div>
+
+            <SharedObjectiveCard
+              selectedYear={new Date().getFullYear()}
+              invoices={db.getInvoices()}
+              productInvoices={db.getProductInvoices()}
+              syncTrigger={realtimeSyncTrigger}
+              variant="settings"
+            />
+
+            <BackupRestorePanel
+              status={backupStatus}
+              thresholdHours={backupAlertThreshold}
+              onStatusChange={setBackupStatus}
+              onThresholdChange={(hours) => updateBaseConfig('backupAlertThresholdHours', hours)}
+              onRestoreComplete={() => {
+                setConfig(db.getConfig());
+                setRealtimeSyncTrigger((prev) => prev + 1);
+              }}
+            />
+         </div>
       )}
       {activeTab === 'backup' && (
-        <div className="max-w-4xl mx-auto space-y-3.5 pb-6">
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
-            <div className="bg-white p-4 rounded-xl border border-slate-100 shadow-sm flex flex-col items-center text-center">
-              <div className="w-10 h-10 bg-blue-50 text-blue-600 rounded-lg flex items-center justify-center mb-2.5 border border-blue-100">
-                <Download size={18} />
+        <div className="max-w-5xl mx-auto space-y-3.5 pb-6">
+          <BackupRestorePanel
+            status={backupStatus}
+            thresholdHours={backupAlertThreshold}
+            onStatusChange={setBackupStatus}
+            onThresholdChange={(hours) => updateBaseConfig('backupAlertThresholdHours', hours)}
+            onRestoreComplete={() => {
+              setConfig(db.getConfig());
+              setRealtimeSyncTrigger((prev) => prev + 1);
+            }}
+          />
+          {user && (
+            <div className="bg-white px-4 py-3 rounded-xl border border-slate-100 shadow-xs flex flex-wrap items-center justify-between gap-3">
+              <div className="text-xs text-slate-600">
+                Connecté en tant que <strong className="text-slate-900">{user.email}</strong>
               </div>
-              <h3 className="text-xs font-black text-slate-800 uppercase tracking-wider mb-0.5">Export Manuel</h3>
-              <p className="text-slate-500 mb-3.5 text-[10px] font-bold uppercase tracking-tight">Archive JSON locale sécurisée.</p>
-              <div className="w-full space-y-1.5">
-                <button onClick={handleExportAll} className="w-full py-2 bg-slate-900 text-white rounded-lg text-[10px] font-black uppercase tracking-wider hover:bg-black transition-all flex items-center justify-center gap-2">
-                  <Save size={13} /> Pack complet (3 JSON)
-                </button>
-                <div className="h-px bg-slate-100 w-full my-1"></div>
-                <button onClick={() => handleFileExport('full')} className="w-full py-2 bg-blue-600 text-white rounded-lg text-[10px] font-black uppercase tracking-wider hover:bg-blue-700 transition-all flex items-center justify-center gap-2">
-                  <Save size={13} /> Full DB (.json)
-                </button>
-                <div className="grid grid-cols-2 gap-1.5">
-                  <button onClick={() => handleFileExport('partial')} className="w-full py-1.5 bg-white text-blue-600 border border-blue-100 rounded-lg text-[9px] font-black uppercase hover:bg-blue-50 transition-all flex items-center justify-center gap-2">
-                    Données
-                  </button>
-                  <button onClick={() => handleFileExport('photos')} className="w-full py-1.5 bg-white text-blue-600 border border-blue-100 rounded-lg text-[9px] font-black uppercase hover:bg-blue-50 transition-all flex items-center justify-center gap-2">
-                    Photos
-                  </button>
-                </div>
-              </div>
-            </div>
-
-            <div className="bg-white p-4 rounded-xl border border-slate-100 shadow-sm flex flex-col space-y-3">
-              <div className="flex items-center gap-2.5">
-                <div className="p-2 bg-blue-50 text-blue-600 rounded-lg border border-blue-100"><Upload size={16} /></div>
-                <h3 className="text-xs font-black text-slate-800 uppercase tracking-wider">Importation</h3>
-              </div>
-              <p className="text-slate-500 text-[10px] font-bold uppercase leading-relaxed tracking-tight">Restaurez vos données depuis un fichier JSON précédemment exporté.</p>
-              <input type="file" ref={fileInputRef} onChange={handleFileImport} accept=".json,application/json,text/plain" className="hidden" />
-              <div className="flex-1 flex flex-col justify-end">
-                <button 
-                  onClick={() => fileInputRef.current?.click()} 
-                  onDragOver={handleDragOver}
-                  onDrop={handleFileImport}
-                  disabled={isImporting}
-                  className={`w-full py-3 rounded-xl font-black text-[10px] uppercase tracking-wider flex items-center justify-center gap-2 border-2 border-dashed transition-all ${isImporting ? 'bg-slate-50 border-slate-200 text-slate-400 cursor-not-allowed' : 'bg-blue-50 border-blue-200 text-blue-700 hover:bg-blue-100 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:ring-offset-2'}`}
-                  title="Cliquez pour sélectionner un fichier ou glissez-déposez le fichier ici"
-                >
-                  {isImporting ? "CHARGEMENT..." : "DÉPOSER OU CLIQUER ICI POUR JSON"}
-                </button>
-              </div>
-            </div>
-          </div>
-
-          <div className="bg-white p-4 rounded-xl border border-slate-100 shadow-sm space-y-4">
-            <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 border-b border-slate-50 pb-3">
-              <div className="flex items-center gap-2.5">
-                <div className="p-2 bg-blue-50 text-blue-600 rounded-lg border border-blue-100"><Clock size={16} /></div>
-                <div>
-                  <h3 className="text-xs font-black text-slate-800 uppercase tracking-wider">Backup Automatique</h3>
-                  <p className="text-slate-500 text-[9px] font-bold uppercase tracking-tight">Background sync vers dossier local.</p>
-                </div>
-              </div>
-              
-              <div className="flex items-center gap-2">
-                <button
-                  onClick={() => updateAutoBackup({ enabled: !autoBackupConfig.enabled })}
-                  className={`py-1.5 px-3 rounded-lg text-[9px] font-black uppercase tracking-wider transition-all ${autoBackupConfig.enabled ? 'bg-blue-50 text-blue-600 border border-blue-100' : 'bg-slate-50 text-slate-500 border border-slate-200'}`}
-                >
-                  {autoBackupConfig.enabled ? 'ACTIF' : 'INACTIF'}
-                </button>
-
-                <button
-                  onClick={() => {
-                    if (!autoBackupConfig.enabled) {
-                      updateAutoBackup({ enabled: true });
-                    }
-                    const action = (hasAutoBackupDir && autoBackupPermission !== 'granted') ? 'request' : 'pick';
-                    handleAutoBackupSetup(action);
-                  }}
-                  className={`py-1.5 px-3 rounded-lg text-[9px] font-black uppercase tracking-wider transition-all ${hasAutoBackupDir && autoBackupPermission === 'granted' ? 'bg-blue-50 text-blue-600 border border-blue-200' : 'bg-amber-50 text-amber-600 border border-amber-200'}`}
-                >
-                   {hasAutoBackupDir && autoBackupPermission === 'granted' ? "DOSSIER OK" : "SÉLEC. DOSSIER"}
-                </button>
-              </div>
-            </div>
-
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
-              {[
-                { id: 'partial', label: 'Données', icon: <FileText size={13} /> },
-                { id: 'full', label: 'Full DB', icon: <Save size={13} /> },
-                { id: 'photos', label: 'Photos', icon: <ImageIcon size={13} /> }
-              ].map((type) => {
-                const schedule = autoBackupConfig.schedules?.[type.id as BackupType] || { enabled: false, frequency: 24 };
-                return (
-                  <div key={type.id} className={`p-2.5 rounded-lg border transition-all ${schedule.enabled ? 'bg-white border-slate-200 shadow-sm' : 'bg-slate-50/50 border-slate-100 opacity-60'}`}>
-                    <div className="flex items-center justify-between mb-1.5">
-                       <span className={`p-1 rounded ${schedule.enabled ? 'bg-blue-50 text-blue-600' : 'bg-slate-200 text-slate-400'}`}>
-                          {type.icon}
-                       </span>
-                       <button
-                          onClick={() => updateSchedule(type.id as BackupType, { enabled: !schedule.enabled })}
-                          disabled={!autoBackupConfig.enabled}
-                          className={`px-2 py-0.5 rounded text-[8px] font-black uppercase tracking-wider transition-all ${schedule.enabled ? 'bg-blue-600 text-white' : 'bg-slate-200 text-slate-500'}`}
-                        >
-                          {schedule.enabled ? 'ON' : 'OFF'}
-                       </button>
-                    </div>
-                    <h4 className="font-black text-slate-800 uppercase text-[9px] mb-1">{type.label}</h4>
-                    <select
-                      value={schedule.frequency}
-                      onChange={(e) => updateSchedule(type.id as BackupType, { frequency: parseInt(e.target.value) })}
-                      disabled={!autoBackupConfig.enabled || !schedule.enabled}
-                      className="w-full p-1 bg-slate-50 border border-slate-100 rounded text-[9px] font-bold uppercase outline-none mb-1.5"
-                    >
-                      <option value={4}>4h</option>
-                      <option value={12}>12h</option>
-                      <option value={24}>24h</option>
-                      <option value={168}>1 sem</option>
-                    </select>
-                    {schedule.enabled && schedule.lastBackup && (
-                      <p className="text-[8px] text-slate-400 font-bold uppercase tabular-nums">
-                        Sync: {new Date(schedule.lastBackup).toLocaleDateString('fr-FR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })}
-                      </p>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-            
-            {autoBackupConfig.enabled && (!hasAutoBackupDir || autoBackupPermission !== 'granted') && (
-              <p className="text-amber-600 text-[9px] mt-1.5 font-black uppercase flex items-center gap-2 italic">
-                <AlertCircle size={10} /> Configuration du dossier requise
-              </p>
-            )}
-
-            {window.self !== window.top && (
-              <div className="p-2.5 bg-blue-50/50 border border-blue-100 rounded-lg flex items-start gap-2">
-                <ShieldCheck className="text-blue-600 shrink-0" size={14} />
-                <p className="text-blue-800 text-[9px] font-bold uppercase leading-normal tracking-tight">
-                  <span className="font-black text-blue-900 border-b border-blue-200 mr-1">NOTE TECHNIQUE :</span> 
-                  Activez via 'Ouvrir en nouvel onglet' pour autoriser l'accès aux dossiers locaux navigateur.
-                </p>
-              </div>
-            )}
-          </div>
-
-          <div className="bg-white p-4 rounded-xl border border-slate-100 shadow-sm flex flex-col space-y-3">
-              <div className="flex items-center gap-2.5">
-                <div className="p-2 bg-blue-50 text-blue-600 rounded-lg border border-blue-100"><Cloud size={16} /></div>
-                <div>
-                  <h3 className="text-xs font-black text-slate-800 uppercase tracking-wider">Firebase Cloud</h3>
-                  <p className="text-slate-500 text-[9px] font-bold uppercase tracking-tight">Synchronisation réseau</p>
-                </div>
-              </div>
-              <p className="text-slate-500 text-[10px] font-bold uppercase leading-relaxed tracking-tight">Synchronisez vos données avec Firebase si vous utilisez l'application sur un nouvel appareil ou domaine.</p>
-              
-              {user && (
-                <div className="bg-slate-50 p-3 rounded-xl border border-slate-100 flex flex-col gap-2">
-                  <div className="flex items-center justify-between text-[10px] text-slate-500 font-bold uppercase tracking-wider">
-                     <span>Utilisateur Connecté :</span>
-                     <span className="text-slate-800 font-black italic">{user.email}</span>
-                  </div>
-                  <div className="flex items-center justify-between text-[9px] text-slate-400 font-semibold uppercase tracking-wide">
-                     <span>Base Firestore ID :</span>
-                     <span className="font-mono bg-white px-2 py-0.5 rounded border border-slate-100 max-w-[200px] truncate font-bold text-slate-700" title={firebaseConfig.firestoreDatabaseId}>{firebaseConfig.firestoreDatabaseId}</span>
-                  </div>
-                  <div className="flex items-center justify-between text-[9px] text-slate-400 font-semibold uppercase tracking-wide">
-                     <span>Projet Firebase :</span>
-                     <span className="font-mono bg-white px-2 py-0.5 rounded border border-slate-100 max-w-[200px] truncate font-bold text-slate-700" title={firebaseConfig.projectId}>{firebaseConfig.projectId}</span>
-                  </div>
-                  <button 
-                    onClick={handleSignOut}
-                    className="mt-1 w-full py-1.5 bg-red-50 text-red-600 hover:bg-red-100 border border-red-100 rounded-lg text-[9px] font-black uppercase tracking-wider transition-all flex items-center justify-center gap-2"
-                  >
-                    <LogOut size={12} strokeWidth={2.5} /> Se Déconnecter
-                  </button>
-                </div>
-              )}
-
-              <div className="flex flex-col md:flex-row gap-2 w-full mt-2">
-                <button 
-                  onClick={handleMigration}
-                  disabled={isMigrating}
-                  className={`flex-1 py-2.5 rounded-lg text-[10px] font-black uppercase tracking-wider flex items-center justify-center gap-2 transition-all ${isMigrating ? 'bg-slate-100 text-slate-400' : 'bg-blue-600 text-white hover:bg-blue-700'}`}
-                >
-                  <Upload size={13} /> Envoyer vers Cloud
-                </button>
-                <button 
-                  onClick={async () => {
-                    setIsMigrating(true);
-                    setImportLogs([]);
-                    const success = await db.syncFromCloud((msg) => setMigrationMsg(msg));
-                    setIsMigrating(false);
-                    if (success) {
-                      setAlertState({
-                        isOpen: true,
-                        title: "Synchronisation Réussie",
-                        message: "Vos données ont été récupérées depuis Firebase !"
-                      });
-                      setTimeout(() => window.location.reload(), 2000);
-                    }
-                  }}
-                  disabled={isMigrating}
-                  className={`flex-1 py-2.5 rounded-lg text-[10px] font-black uppercase tracking-wider flex items-center justify-center gap-2 transition-all ${isMigrating ? 'bg-slate-100 text-slate-400' : 'bg-slate-900 text-white hover:bg-blue-900'}`}
-                >
-                  <Download size={13} /> Récupérer du Cloud
-                </button>
-              </div>
-          </div>
-
-          {(importLogs.length > 0 || isImporting) && (
-            <div className="bg-[#0f172a] rounded-xl p-3.5 shadow-xl border border-slate-800">
-               <div className="flex items-center justify-between mb-2 border-b border-slate-800 pb-1.5">
-                  <div className="flex items-center gap-2 text-blue-400">
-                    <Terminal size={12} />
-                    <span className="font-black text-[8px] uppercase tracking-[0.2em]">Live Monitoring</span>
-                  </div>
-                  <div className={`w-1.5 h-1.5 rounded-full ${isImporting ? 'bg-amber-500 animate-pulse' : 'bg-blue-500'}`}></div>
-               </div>
-               <div className="space-y-1 font-mono text-[9px] h-28 overflow-y-auto pr-2 custom-scrollbar tabular-nums">
-                  {importLogs.map((log, idx) => (
-                    <div key={idx} className={`flex gap-2 ${log.includes('ERREUR') ? 'text-red-400 bg-red-400/5 p-1 rounded' : log.includes('SYNK') ? 'text-blue-400' : 'text-slate-400'}`}>
-                       <span className="opacity-30">{idx + 1}</span>
-                       <span>{log}</span>
-                    </div>
-                  ))}
-               </div>
+              <button
+                onClick={handleSignOut}
+                className="px-3 py-1.5 bg-red-50 text-red-600 hover:bg-red-100 border border-red-100 rounded-lg text-[10px] font-bold uppercase tracking-wider transition-all flex items-center gap-1.5"
+              >
+                <LogOut size={12} strokeWidth={2.5} /> Se déconnecter
+              </button>
             </div>
           )}
-          
-          <div className="bg-red-50/50 p-4 rounded-xl border border-red-100 flex items-center justify-between gap-4">
-             <div className="flex items-center gap-3">
-                <AlertCircle className="text-red-400" size={24} />
-                <div>
-                   <p className="font-black text-red-900 uppercase text-[10px] tracking-widest italic">Hard Reset</p>
-                   <p className="text-[8px] text-red-600 font-bold uppercase tracking-tight">Efface toutes les données locales.</p>
-                </div>
-             </div>
-             <button onClick={() => {
-               setConfirmState({
-                 isOpen: true,
-                 title: "Hard Reset",
-                 message: "Toutes les données seront supprimées. Confirmer ?",
-                 onConfirm: () => {
-                   db.resetAll();
-                   window.location.reload();
-                 }
-               });
-             }} className="px-4 py-2 bg-white text-red-600 border border-red-100 rounded-lg font-black text-[9px] uppercase tracking-widest hover:bg-red-600 hover:text-white transition-all">
-                RAZ COMPLÈTE
-             </button>
-          </div>
         </div>
       )}
       

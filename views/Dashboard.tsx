@@ -24,6 +24,7 @@ import {
   ResponsiveContainer,
   Cell
 } from 'recharts';
+import SharedObjectiveCard from '../components/SharedObjectiveCard';
 
 const formatDateLocal = (date: Date): string => {
   const y = date.getFullYear();
@@ -44,7 +45,9 @@ const Dashboard: React.FC<{
   user?: any;
   onNavigateToClient: (id: string) => void;
   onNavigateToTab: (tab: string) => void;
-}> = ({ syncTrigger, user, onNavigateToClient, onNavigateToTab }) => {
+  showHiddenObjective?: boolean;
+  onHideHiddenObjective?: () => void;
+}> = ({ syncTrigger, user, onNavigateToClient, onNavigateToTab, showHiddenObjective = false, onHideHiddenObjective }) => {
   const [clients, setClients] = useState<any[]>([]);
   const [appointments, setAppointments] = useState<any[]>([]);
   const [invoices, setInvoices] = useState<any[]>([]);
@@ -479,6 +482,16 @@ const Dashboard: React.FC<{
           onClick={() => onNavigateToTab('invoices')}
         />
       </div>
+
+      {/* Shared Annual Objective Curve & Alerts (Ka'nine + Chat-Hôtel) */}
+      <SharedObjectiveCard
+        selectedYear={selectedYear}
+        invoices={groomingInvoices}
+        productInvoices={pInvoices}
+        syncTrigger={syncTrigger}
+        showHiddenUnlocked={showHiddenObjective}
+        onHideHidden={onHideHiddenObjective}
+      />
 
       {/* Main Analytics Grid */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">

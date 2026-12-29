@@ -15,9 +15,10 @@ interface LayoutProps {
   children: React.ReactNode;
   activeTab: string;
   setActiveTab: (tab: string, e?: React.MouseEvent) => void;
+  configAlertSeverity?: 'ok' | 'warning' | 'error';
 }
 
-const Layout: React.FC<LayoutProps> = ({ children, activeTab, setActiveTab }) => {
+const Layout: React.FC<LayoutProps> = ({ children, activeTab, setActiveTab, configAlertSeverity = 'ok' }) => {
   const menuItems = [
     { id: 'dashboard', label: 'Dashboard', short: 'Dash', icon: LayoutDashboard, accent: 'text-sky-300' },
     { id: 'clients', label: 'Clients', short: 'Clients', icon: Users, accent: 'text-blue-300' },
@@ -74,9 +75,17 @@ const Layout: React.FC<LayoutProps> = ({ children, activeTab, setActiveTab }) =>
                   strokeWidth={isActive ? 2.4 : 2}
                   className={isActive ? 'text-white' : item.accent}
                 />
-                <span className={`text-xs tracking-tight ${isActive ? 'font-bold' : 'font-medium'}`}>
+                <span className={`text-xs tracking-tight flex-1 text-left ${isActive ? 'font-bold' : 'font-medium'}`}>
                   {item.label}
                 </span>
+                {item.id === 'config' && configAlertSeverity !== 'ok' && (
+                  <span
+                    className={`w-2 h-2 rounded-full shrink-0 ${
+                      configAlertSeverity === 'error' ? 'bg-rose-500' : 'bg-amber-400'
+                    }`}
+                    title={configAlertSeverity === 'error' ? 'Erreur de sauvegarde' : 'Alerte sauvegarde'}
+                  />
+                )}
               </button>
             );
           })}
@@ -155,7 +164,16 @@ const Layout: React.FC<LayoutProps> = ({ children, activeTab, setActiveTab }) =>
                    isActive ? 'text-blue-600 bg-blue-50' : 'text-slate-400'
                  }`}
                >
-                 <item.icon size={18} strokeWidth={isActive ? 2.5 : 2} />
+                 <div className="relative">
+                   <item.icon size={18} strokeWidth={isActive ? 2.5 : 2} />
+                   {item.id === 'config' && configAlertSeverity !== 'ok' && (
+                     <span
+                       className={`absolute -top-0.5 -right-1 w-2 h-2 rounded-full ring-2 ring-white ${
+                         configAlertSeverity === 'error' ? 'bg-rose-500' : 'bg-amber-400'
+                       }`}
+                     />
+                   )}
+                 </div>
                  <span className="text-[10px] font-bold tracking-tight">{item.short}</span>
                </button>
              );

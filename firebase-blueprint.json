@@ -100,6 +100,102 @@
         "items": { "type": "array" }
       },
       "required": ["id", "uid", "number", "date", "clientId"]
+    },
+    "InternalRecord": {
+      "title": "InternalRecord",
+      "description": "Hidden internal revenue record",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "uid": { "type": "string" },
+        "clientId": { "type": "string" },
+        "date": { "type": "string" },
+        "comment": { "type": "string" },
+        "amount": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "uid", "date", "amount"]
+    },
+    "SharedRevenueGoal": {
+      "title": "SharedRevenueGoal",
+      "description": "Shared annual revenue objective and official monthly totals per site (Ka'nine & Chat-Hôtel)",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string" },
+        "annualTargets": { "type": "object" },
+        "sites": { "type": "object" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid"]
+    },
+    "SharedHiddenRevenue": {
+      "title": "SharedHiddenRevenue",
+      "description": "Shared hidden/internal monthly totals per site (Ka'nine & Chat-Hôtel)",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string" },
+        "sites": { "type": "object" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid"]
+    },
+    "BackupStatus": {
+      "title": "BackupStatus",
+      "description": "Lightweight singleton status document for backup rotation, deduplication, and alerting",
+      "type": "object",
+      "properties": {
+        "last_daily_key": { "type": "string" },
+        "last_daily_at": { "type": "string", "format": "date-time" },
+        "last_daily_id": { "type": "string" },
+        "last_weekly_key": { "type": "string" },
+        "last_weekly_at": { "type": "string", "format": "date-time" },
+        "last_weekly_id": { "type": "string" },
+        "last_monthly_key": { "type": "string" },
+        "last_monthly_at": { "type": "string", "format": "date-time" },
+        "last_monthly_id": { "type": "string" },
+        "last_manual_at": { "type": "string", "format": "date-time" },
+        "last_local_export_at": { "type": "string", "format": "date-time" },
+        "last_backup_id": { "type": "string" },
+        "last_checksum": { "type": "string" },
+        "last_size_bytes": { "type": "number" },
+        "last_status": { "type": "string", "enum": ["ok", "error"] },
+        "last_error": { "type": "string" },
+        "updated_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["last_status", "last_size_bytes", "updated_at"]
+    },
+    "CloudBackupMeta": {
+      "title": "CloudBackupMeta",
+      "description": "Metadata document for a chunked v2 cloud backup snapshot",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "uid": { "type": "string" },
+        "created_at": { "type": "string", "format": "date-time" },
+        "trigger": { "type": "string", "enum": ["auto", "manual", "pre_restore"] },
+        "tiers": { "type": "array", "items": { "type": "string" } },
+        "daily_key": { "type": "string" },
+        "weekly_key": { "type": "string" },
+        "monthly_key": { "type": "string" },
+        "checksum": { "type": "string" },
+        "size_bytes": { "type": "number" },
+        "chunk_count": { "type": "number" },
+        "schema_version": { "type": "number" },
+        "includes_media": { "type": "boolean" },
+        "includes_scans": { "type": "boolean" },
+        "counts": { "type": "object" }
+      },
+      "required": ["id", "uid", "created_at", "trigger", "tiers", "checksum", "size_bytes", "chunk_count", "schema_version", "includes_media", "includes_scans", "counts"]
+    },
+    "CloudBackupChunk": {
+      "title": "CloudBackupChunk",
+      "description": "Immutable ~600k-char JSON payload chunk for a cloud backup snapshot",
+      "type": "object",
+      "properties": {
+        "index": { "type": "number" },
+        "data": { "type": "string" }
+      },
+      "required": ["index", "data"]
     }
   },
   "firestore": {
@@ -122,6 +218,26 @@
     "/users/{userId}/productInvoices/{pInvId}": {
       "schema": "ProductInvoice",
       "description": "User's product invoices"
+    },
+    "/users/{userId}/internalRecords/{recordId}": {
+      "schema": "InternalRecord",
+      "description": "User's internal records"
+    },
+    "/users/{userId}/sharedGoals/{goalId}": {
+      "schema": "SharedRevenueGoal",
+      "description": "Shared annual objectives and per-site monthly revenue aggregates (revenue & hiddenRevenue)"
+    },
+    "/backup_meta/{metaId}": {
+      "schema": "BackupStatus",
+      "description": "Singleton backup rotation status document (status)"
+    },
+    "/backups/{backupId}": {
+      "schema": "CloudBackupMeta",
+      "description": "Cloud backup metadata documents"
+    },
+    "/backups/{backupId}/chunks/{chunkId}": {
+      "schema": "CloudBackupChunk",
+      "description": "Immutable chunked JSON payloads belonging to a backup snapshot"
     }
   }
 }
